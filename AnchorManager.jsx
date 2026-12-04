@@ -1,8 +1,82 @@
 /*
 AE Dockable Anchor Point Manager
 Snaps layer anchor points to 9 different sectors without moving the layer.
+Part of AE Toolkit by JoeMighty: https://github.com/JoeMighty/AE-Toolkit
+
+How it works:
+- Works out the new position with a temporary expression, so rotation, scale
+  and parenting are all respected and the layer never moves.
+- Works on layers with keyframed anchor point or position (sets a key at the current time).
+- Skips cameras and lights. Every click is one undo step.
 */
 (function anchorManager(thisObj) {
+    function transformOf(layer) {
+        return layer.property("ADBE Transform Group");
+    }
+
+    // Comp space point for a layer space point, evaluated by AE itself through a temporary expression.
+    function layerToParentSpace(layer, pt, t) {
+        var fx = layer.property("ADBE Effect Parade").addProperty("ADBE Point3D Control");
+        var p = fx.property(1);
+        var expr = "var p = toComp([" + pt[0] + "," + pt[1] + "," + pt[2] + "]);\r" +
+                   (layer.parent ? "var q = parent.fromComp(p);\r" : "var q = p;\r") +
+                   "[q[0], q[1], q.length > 2 ? q[2] : 0];";
+        p.expression = expr;
+        var v = p.valueAtTime(t, false);
+        fx.remove();
+        return [v[0], v[1], v[2]];
+    }
+
+    function setProp(prop, value, t) {
+        if (prop.numKeys > 0) {
+            prop.setValueAtTime(t, value);
+        } else {
+            prop.setValue(value);
+        }
+    }
+
+    function setAnchor(xMult, yMult) {
+        var comp = app.project.activeItem;
+        if (!comp || !(comp instanceof CompItem)) { alert("Select a composition first."); return; }
+        var layers = comp.selectedLayers;
+        if (layers.length === 0) { alert("Select one or more layers."); return; }
+
+        app.beginUndoGroup("Move Anchor Point");
+        var skipped = 0;
+        try {
+            for (var i = 0; i < layers.length; i++) {
+                var layer = layers[i];
+                if (!(layer instanceof AVLayer) || !layer.property("ADBE Effect Parade")) { skipped++; continue; }
+
+                var t = comp.time;
+                var tr = transformOf(layer);
+                var anchorProp = tr.property("ADBE Anchor Point");
+                var posProp = tr.property("ADBE Position");
+                var rect = layer.sourceRectAtTime(t, false);
+                var oldAnchor = anchorProp.valueAtTime(t, false);
+
+                var newAnchor = [
+                    rect.left + (rect.width * xMult),
+                    rect.top + (rect.height * yMult),
+                    oldAnchor.length > 2 ? oldAnchor[2] : 0
+                ];
+
+                // Where the new anchor currently sits, in the space the position lives in
+                var newPos = layerToParentSpace(layer, newAnchor, t);
+                var oldPos = posProp.valueAtTime(t, false);
+                if (oldPos.length < 3 || !layer.threeDLayer) newPos[2] = oldPos.length > 2 ? oldPos[2] : 0;
+
+                setProp(anchorProp, newAnchor, t);
+                setProp(posProp, newPos, t);
+            }
+        } catch (err) {
+            alert("Anchor Manager: " + err.toString());
+        } finally {
+            app.endUndoGroup();
+        }
+        if (skipped > 0) alert(skipped + " layer(s) skipped (cameras and lights have no anchor box).");
+    }
+
     function buildUI(thisObj) {
         var win = (thisObj instanceof Panel) ? thisObj : new Window("palette", "Anchor Manager", undefined, {resizeable: true});
         var mainGroup = win.add("group");
@@ -20,64 +94,25 @@ Snaps layer anchor points to 9 different sectors without moving the layer.
             return row;
         }
 
-        var r1 = addRow(gridGroup);
-        var r2 = addRow(gridGroup);
-        var r3 = addRow(gridGroup);
-
+        var rows = [addRow(gridGroup), addRow(gridGroup), addRow(gridGroup)];
+        var labels = [["TL", "TC", "TR"], ["ML", "MC", "MR"], ["BL", "BC", "BR"]];
         var btnSize = [0, 0, 35, 35];
-        var buttons = {
-            TL: r1.add("button", btnSize, "TL"), TC: r1.add("button", btnSize, "TC"), TR: r1.add("button", btnSize, "TR"),
-            ML: r2.add("button", btnSize, "ML"), MC: r2.add("button", btnSize, "MC"), MR: r2.add("button", btnSize, "MR"),
-            BL: r3.add("button", btnSize, "BL"), BC: r3.add("button", btnSize, "BC"), BR: r3.add("button", btnSize, "BR")
-        };
 
-        function setAnchor(xMult, yMult) {
-            app.beginUndoGroup("Move Anchor Point");
-            var comp = app.project.activeItem;
-            if (!comp || !(comp instanceof CompItem)) return;
-            var layers = comp.selectedLayers;
-            
-            for (var i = 0; i < layers.length; i++) {
-                var layer = layers[i];
-                var rect = layer.sourceRectAtTime(comp.time, false);
-                
-                var newAnchor = [
-                    rect.left + (rect.width * xMult),
-                    rect.top + (rect.height * yMult),
-                    layer.anchorPoint.value[2] || 0
-                ];
-
-                // Calculate where the new anchor point sits in composition space
-                var compPos = layer.toComp(newAnchor);
-                
-                layer.anchorPoint.setValue(newAnchor);
-                
-                // Keep layer in place by setting position to that comp space coordinate
-                if (layer.parent) {
-                    layer.position.setValue(layer.parent.fromComp(compPos));
-                } else {
-                    layer.position.setValue(compPos);
-                }
-            }
-            app.endUndoGroup();
+        function bind(btn, x, y) {
+            btn.onClick = function () { setAnchor(x, y); };
         }
-
-        buttons.TL.onClick = function() { setAnchor(0, 0); };
-        buttons.TC.onClick = function() { setAnchor(0.5, 0); };
-        buttons.TR.onClick = function() { setAnchor(1, 0); };
-        buttons.ML.onClick = function() { setAnchor(0, 0.5); };
-        buttons.MC.onClick = function() { setAnchor(0.5, 0.5); };
-        buttons.MR.onClick = function() { setAnchor(1, 0.5); };
-        buttons.BL.onClick = function() { setAnchor(0, 1); };
-        buttons.BC.onClick = function() { setAnchor(0.5, 1); };
-        buttons.BR.onClick = function() { setAnchor(1, 1); };
+        for (var r = 0; r < 3; r++) {
+            for (var c = 0; c < 3; c++) {
+                bind(rows[r].add("button", btnSize, labels[r][c]), c / 2, r / 2);
+            }
+        }
 
         // Footer
         var footerGroup = mainGroup.add("group");
         footerGroup.margins.top = 10;
         var creditText = footerGroup.add("statictext", undefined, "Created by JoeMighty");
         try { creditText.graphics.foregroundColor = creditText.graphics.newPen(creditText.graphics.PenType.SOLID_COLOR, [0.3, 0.6, 1], 1); } catch (e) {}
-        creditText.addEventListener("mousedown", function(event) {
+        creditText.addEventListener("mousedown", function (event) {
             if (event.button === 0) {
                 var url = "https://github.com/JoeMighty/";
                 if ($.os.indexOf("Windows") !== -1) { system.callSystem('cmd.exe /c "explorer ' + url + '"'); } else { system.callSystem('open "' + url + '"'); }

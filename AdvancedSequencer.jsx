@@ -1,6 +1,12 @@
 /*
 AE Dockable Advanced Sequencer
 Sequences or staggers selected layers with frame-accurate offsets.
+Part of AE Toolkit by JoeMighty: https://github.com/JoeMighty/AE-Toolkit
+
+How it works:
+- Uses each layer's first visible frame (in point), so trimmed layers sequence
+  back to back with no gaps, and stagger keeps trimmed layers in step.
+- Negative offsets overlap layers. Every run is one undo step.
 */
 (function advancedSequencer(thisObj) {
     function buildUI(thisObj) {
@@ -34,40 +40,45 @@ Sequences or staggers selected layers with frame-accurate offsets.
 
         var runButton = mainGroup.add("button", undefined, "Sequence Layers");
 
-        runButton.onClick = function() {
-            app.beginUndoGroup("Advanced Sequencer");
+        // Move a layer so its first visible frame (inPoint) lands on time t. Works for trimmed layers.
+        function placeAt(layer, t) {
+            layer.startTime += t - layer.inPoint;
+        }
+
+        runButton.onClick = function () {
             var comp = app.project.activeItem;
             if (!comp || !(comp instanceof CompItem)) { alert("Select a composition."); return; }
             var layers = comp.selectedLayers;
             if (layers.length < 2) { alert("Select at least 2 layers to sequence."); return; }
 
-            // Sort Layers
-            if (topRadio.value) {
-                layers.sort(function(a, b) { return a.index - b.index; });
-            } else {
-                layers.sort(function(a, b) { return b.index - a.index; });
-            }
-
-            var offsetFrames = parseInt(offsetInput.text);
+            var offsetFrames = parseInt(offsetInput.text, 10);
             if (isNaN(offsetFrames)) offsetFrames = 0;
-            var fd = comp.frameDuration;
-            var timeOffset = offsetFrames * fd;
+            var timeOffset = offsetFrames * comp.frameDuration;
 
-            if (staggerRadio.value) {
-                // Stagger: Shift each layer's start time relative to the first selected layer
-                var baseTime = layers[0].startTime;
-                for (var i = 0; i < layers.length; i++) {
-                    layers[i].startTime = baseTime + (i * timeOffset);
+            app.beginUndoGroup("Advanced Sequencer");
+            try {
+                // Sort Layers
+                layers.sort(topRadio.value
+                    ? function (a, b) { return a.index - b.index; }
+                    : function (a, b) { return b.index - a.index; });
+
+                if (staggerRadio.value) {
+                    // Stagger: each layer starts offset frames after the one before it
+                    var baseTime = layers[0].inPoint;
+                    for (var i = 1; i < layers.length; i++) {
+                        placeAt(layers[i], baseTime + (i * timeOffset));
+                    }
+                } else {
+                    // Sequence: each layer starts where the previous one ends (negative offset = overlap)
+                    for (var j = 1; j < layers.length; j++) {
+                        placeAt(layers[j], layers[j - 1].outPoint + timeOffset);
+                    }
                 }
-            } else {
-                // Sequence: Place layer right after the outPoint of the previous layer
-                for (var j = 1; j < layers.length; j++) {
-                    var prevLayer = layers[j-1];
-                    layers[j].startTime = prevLayer.outPoint + timeOffset;
-                }
+            } catch (err) {
+                alert("Advanced Sequencer: " + err.toString());
+            } finally {
+                app.endUndoGroup();
             }
-
-            app.endUndoGroup();
         };
 
         // Footer

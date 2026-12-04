@@ -26,7 +26,7 @@ This repository contains 12 dockable utility scripts designed to solve daily pai
 ### Animation & Keyframing
 * **Layer Randomizer**: Randomly shifts the start times of selected layers to create organic, staggered animations.
 * **Advanced Sequencer**: Staggers or sequences layers back-to-back with precise frame offsets and ordering controls.
-* **Expression Injector**: A quick panel to inject common expressions (Wiggle, Loop Out, Inertia Bounce) into selected properties without typing.
+* **Expression Injector**: A library of 20 tested expressions (wiggles, loops, inertia bounce, blink, typewriter, audio reactive and more), sorted into categories with a hint for each, applied to selected properties without typing.
 * **Expression Baker**: Automatically finds every single property running an expression on selected layers and natively bakes them into standard keyframes.
 
 ### Layout & Design

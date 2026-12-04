@@ -15,6 +15,14 @@ Features:
 - Crossfade support
 - Trim composition to exact end
 - Created by JoeMighty
+Part of AE Toolkit by JoeMighty: https://github.com/JoeMighty/AE-Toolkit
+
+How it works:
+- "Last Layer Hold" sets how long the last image stays on screen.
+- Trimmed layers and videos line up by their first visible frame, so there are no gaps.
+- Videos only run for what is left of the clip after its in point.
+- Scale transitions work on 3D layers; fades longer than a slide are shortened to fit.
+- Inputs are checked. Every run is one undo step.
 */
 
 (function slideshowBuilder(thisObj) {
@@ -118,169 +126,152 @@ Features:
         var runButton = mainGroup.add("button", undefined, "Build Slideshow");
 
         // LOGIC
-        runButton.onClick = function() {
+        var VIDEO_EXTENSIONS = [".mp4", ".mov", ".avi", ".mxf", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg"];
 
-            app.beginUndoGroup("Build Slideshow");
-
-            var comp = app.project.activeItem;
-
-            if (!(comp instanceof CompItem)) {
-                alert("Please select a composition.");
-                return;
+        function isVideoLayer(layer) {
+            if (!layer.source) return false;
+            var name = layer.source.name.toLowerCase();
+            for (var v = 0; v < VIDEO_EXTENSIONS.length; v++) {
+                var ext = VIDEO_EXTENSIONS[v];
+                if (name.length >= ext.length && name.substr(name.length - ext.length) === ext) return true;
             }
+            // footage without a known extension: trust AE when it says it is moving video
+            try {
+                if (layer.source instanceof FootageItem && layer.source.mainSource && layer.source.mainSource.isStill === false && layer.source.hasVideo && layer.source.duration > 0) return true;
+            } catch (e) {}
+            return false;
+        }
 
-            var layers = comp.selectedLayers;
+        function readNumber(input, label, min) {
+            var n = parseFloat(input.text);
+            if (isNaN(n) || n < min) throw new Error(label + " must be a number of at least " + min + ".");
+            return n;
+        }
 
-            if (layers.length === 0) {
-                alert("Please select layers.");
-                return;
-            }
+        function clearKeys(prop) {
+            while (prop.numKeys > 0) { prop.removeKey(1); }
+        }
 
-            var IMAGE_DURATION = parseFloat(imageDurationInput.text);
-            var VIDEO_DURATION = parseFloat(videoDurationInput.text);
-            var FADE_DURATION = parseFloat(fadeDurationInput.text);
-            var LAST_HOLD = parseFloat(lastHoldInput.text);
+        // 2D layers take [x, y], 3D layers need [x, y, z]
+        function scaleValue(layer, s) {
+            return layer.threeDLayer ? [s, s, s] : [s, s];
+        }
 
+        function buildSlideshow(comp, layers) {
+            var IMAGE_DURATION = readNumber(imageDurationInput, "Image Duration", 0.1);
+            var VIDEO_DURATION = readNumber(videoDurationInput, "Max Video Duration", 0.1);
+            var FADE_DURATION = readNumber(fadeDurationInput, "Fade Duration", 0);
+            var LAST_HOLD = readNumber(lastHoldInput, "Last Layer Hold", 0.1);
             var transitionType = transitionDropdown.selection.text;
 
             // SORTING
-            if (bottomRadio.value) {
-                layers.sort(function(a, b) {
-                    return b.index - a.index;
-                });
-            } else {
-                layers.sort(function(a, b) {
-                    return a.index - b.index;
-                });
+            layers.sort(bottomRadio.value
+                ? function (a, b) { return b.index - a.index; }
+                : function (a, b) { return a.index - b.index; });
+
+            // FILTER TYPES first, so we know which slide is really the last one
+            var slides = [];
+            for (var s = 0; s < layers.length; s++) {
+                var video = isVideoLayer(layers[s]);
+                if (imageRadio.value && video) continue;
+                if (videoRadio.value && !video) continue;
+                slides.push({ layer: layers[s], isVideo: video });
             }
+            if (slides.length === 0) throw new Error("None of the selected layers match the chosen content type.");
 
             var currentTime = 0;
-            var lastLayerStart = 0;
-            var lastLayerDuration = 0;
-            var lastLayerWasVideo = false;
+            var end = 0;
 
-            for (var i = 0; i < layers.length; i++) {
+            for (var i = 0; i < slides.length; i++) {
+                var layer = slides[i].layer;
+                var isLast = (i === slides.length - 1);
 
-                var layer = layers[i];
-                var isVideo = false;
-                var name = "";
+                // POSITION LAYER: line its first visible frame up with currentTime, even if it is trimmed
+                layer.startTime += currentTime - layer.inPoint;
 
-                if (layer.source) {
-                    name = layer.source.name.toLowerCase();
-                }
-
-                var videoExtensions = [
-                    ".mp4",
-                    ".mov",
-                    ".avi",
-                    ".mxf",
-                    ".mkv",
-                    ".webm"
-                ];
-
-                for (var v = 0; v < videoExtensions.length; v++) {
-                    if (name.indexOf(videoExtensions[v]) !== -1) {
-                        isVideo = true;
-                        break;
-                    }
-                }
-
-                // FILTER TYPES
-                if (imageRadio.value && isVideo) {
-                    continue;
-                }
-
-                if (videoRadio.value && !isVideo) {
-                    continue;
-                }
-
-                // POSITION LAYER
-                layer.startTime = currentTime;
                 var layerDuration;
-
-                // VIDEOS
-                if (isVideo) {
-                    lastLayerWasVideo = true;
-                    if (trimVideosCheckbox.value) {
-                        layerDuration = Math.min(layer.source.duration, VIDEO_DURATION);
-                    } else {
-                        layerDuration = layer.source.duration;
-                    }
-                    layer.outPoint = layer.inPoint + layerDuration;
+                if (slides[i].isVideo) {
+                    // what is left of the clip after its in point
+                    var available = layer.source.duration - (layer.inPoint - layer.startTime);
+                    layerDuration = trimVideosCheckbox.value ? Math.min(available, VIDEO_DURATION) : available;
+                } else {
+                    layerDuration = isLast ? LAST_HOLD : IMAGE_DURATION;
                 }
-                // IMAGES
-                else {
-                    lastLayerWasVideo = false;
-                    layerDuration = IMAGE_DURATION;
-                    layer.outPoint = layer.inPoint + layerDuration;
-                }
+                layer.outPoint = layer.inPoint + layerDuration;
+                layerDuration = layer.outPoint - layer.inPoint; // AE may clamp video
+                var fade = Math.min(FADE_DURATION, layerDuration / 2);
 
-                // SAVE LAST
-                lastLayerStart = currentTime;
-                lastLayerDuration = layerDuration;
-
-                // CLEAR KEYS
-                var opacity = layer.property("Transform").property("Opacity");
-                var position = layer.property("Transform").property("Position");
-                var scale = layer.property("Transform").property("Scale");
+                var tr = layer.property("ADBE Transform Group");
+                var opacity = tr.property("ADBE Opacity");
+                var position = tr.property("ADBE Position");
+                var scale = tr.property("ADBE Scale");
 
                 if (clearKeysCheckbox.value) {
-                    while (opacity.numKeys > 0) { opacity.removeKey(1); }
-                    while (position.numKeys > 0) { position.removeKey(1); }
-                    while (scale.numKeys > 0) { scale.removeKey(1); }
+                    clearKeys(opacity);
+                    clearKeys(position);
+                    clearKeys(scale);
                 }
 
                 // FADE
-                opacity.setValueAtTime(currentTime, 0);
-                opacity.setValueAtTime(currentTime + FADE_DURATION, 100);
-                opacity.setValueAtTime(currentTime + layerDuration - FADE_DURATION, 100);
-                opacity.setValueAtTime(currentTime + layerDuration, 0);
+                if (fade > 0) {
+                    opacity.setValueAtTime(currentTime, 0);
+                    opacity.setValueAtTime(currentTime + fade, 100);
+                    opacity.setValueAtTime(currentTime + layerDuration - fade, 100);
+                    opacity.setValueAtTime(currentTime + layerDuration, 0);
+                }
 
                 // TRANSITIONS
                 if (transitionType === "Fade + Scale") {
-                    scale.setValueAtTime(currentTime, [110, 110]);
-                    scale.setValueAtTime(currentTime + FADE_DURATION, [100, 100]);
+                    scale.setValueAtTime(currentTime, scaleValue(layer, 110));
+                    scale.setValueAtTime(currentTime + Math.max(fade, comp.frameDuration), scaleValue(layer, 100));
                 }
-
                 if (transitionType === "Fade + Zoom In") {
-                    scale.setValueAtTime(currentTime, [100, 100]);
-                    scale.setValueAtTime(currentTime + layerDuration, [115, 115]);
+                    scale.setValueAtTime(currentTime, scaleValue(layer, 100));
+                    scale.setValueAtTime(currentTime + layerDuration, scaleValue(layer, 115));
                 }
-
                 if (transitionType === "Fade + Zoom Out") {
-                    scale.setValueAtTime(currentTime, [115, 115]);
-                    scale.setValueAtTime(currentTime + layerDuration, [100, 100]);
+                    scale.setValueAtTime(currentTime, scaleValue(layer, 115));
+                    scale.setValueAtTime(currentTime + layerDuration, scaleValue(layer, 100));
+                }
+                if (transitionType === "Fade + Slide Left" || transitionType === "Fade + Slide Right") {
+                    var pos = position.valueAtTime(currentTime, true);
+                    var dx = transitionType === "Fade + Slide Left" ? 150 : -150;
+                    var from = pos.slice(0);
+                    from[0] = pos[0] + dx;
+                    position.setValueAtTime(currentTime, from);
+                    position.setValueAtTime(currentTime + Math.max(fade, comp.frameDuration), pos);
                 }
 
-                if (transitionType === "Fade + Slide Left") {
-                    var pos = position.value;
-                    position.setValueAtTime(currentTime, [pos[0] + 150, pos[1]]);
-                    position.setValueAtTime(currentTime + FADE_DURATION, [pos[0], pos[1]]);
-                }
-
-                if (transitionType === "Fade + Slide Right") {
-                    var pos2 = position.value;
-                    position.setValueAtTime(currentTime, [pos2[0] - 150, pos2[1]]);
-                    position.setValueAtTime(currentTime + FADE_DURATION, [pos2[0], pos2[1]]);
-                }
-
-                // NEXT LAYER
-                currentTime += (layerDuration - FADE_DURATION);
+                end = currentTime + layerDuration;
+                // NEXT LAYER starts as this one begins to fade out (crossfade)
+                currentTime += (layerDuration - fade);
             }
 
             // COMP DURATION
             if (trimCompCheckbox.value) {
-                comp.duration = lastLayerStart + lastLayerDuration;
-            } else {
-                if (lastLayerWasVideo) {
-                    comp.duration = lastLayerStart + lastLayerDuration;
-                } else {
-                    comp.duration = lastLayerStart + LAST_HOLD;
-                }
+                comp.duration = end;
+            } else if (comp.duration < end) {
+                comp.duration = end;
             }
+            return slides.length;
+        }
 
-            app.endUndoGroup();
-            alert("Slideshow complete.");
+        runButton.onClick = function () {
+            var comp = app.project.activeItem;
+            if (!comp || !(comp instanceof CompItem)) { alert("Please select a composition."); return; }
+            var layers = comp.selectedLayers;
+            if (layers.length === 0) { alert("Please select layers."); return; }
+
+            var count = 0;
+            app.beginUndoGroup("Build Slideshow");
+            try {
+                count = buildSlideshow(comp, layers);
+            } catch (err) {
+                alert("Slideshow Builder: " + err.message);
+            } finally {
+                app.endUndoGroup();
+            }
+            if (count > 0) alert("Slideshow complete: " + count + " slides.");
         };
 
         // FOOTER (LINK)

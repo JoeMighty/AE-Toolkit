@@ -1,6 +1,10 @@
 /*
 AE Dockable Layer Randomizer
 Randomly shifts the start times of selected layers within a frame range.
+Part of AE Toolkit by JoeMighty: https://github.com/JoeMighty/AE-Toolkit
+
+How it works: shifts each selected layer by 0 to N frames, including the
+maximum you type. Every run is one undo step.
 */
 (function layerRandomizer(thisObj) {
     function buildUI(thisObj) {
@@ -16,23 +20,27 @@ Randomly shifts the start times of selected layers within a frame range.
 
         var runButton = mainGroup.add("button", undefined, "Randomize Selected Layers");
 
-        runButton.onClick = function() {
-            app.beginUndoGroup("Randomize Layers");
+        runButton.onClick = function () {
             var comp = app.project.activeItem;
             if (!comp || !(comp instanceof CompItem)) { alert("Select a comp."); return; }
             var layers = comp.selectedLayers;
             if (layers.length === 0) { alert("Select layers to randomize."); return; }
 
-            var maxFrames = parseInt(frameInput.text);
-            if (isNaN(maxFrames)) maxFrames = 15;
+            var maxFrames = parseInt(frameInput.text, 10);
+            if (isNaN(maxFrames) || maxFrames < 0) maxFrames = 15;
 
-            var frameDuration = comp.frameDuration;
-
-            for (var i = 0; i < layers.length; i++) {
-                var randomFrames = Math.floor(Math.random() * maxFrames);
-                layers[i].startTime += (randomFrames * frameDuration);
+            app.beginUndoGroup("Randomize Layers");
+            try {
+                for (var i = 0; i < layers.length; i++) {
+                    // 0 to maxFrames whole frames, both ends included
+                    var randomFrames = Math.floor(Math.random() * (maxFrames + 1));
+                    layers[i].startTime += randomFrames * comp.frameDuration;
+                }
+            } catch (err) {
+                alert("Layer Randomizer: " + err.toString());
+            } finally {
+                app.endUndoGroup();
             }
-            app.endUndoGroup();
         };
 
         // Footer
